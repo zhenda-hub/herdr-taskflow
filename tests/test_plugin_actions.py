@@ -90,6 +90,8 @@ class PluginActionsTests(unittest.TestCase):
         calls = []
         def fake_herdr(*args, timeout=60):
             calls.append(args)
+            if args[:2] == ("agent", "list"):
+                return 0, json.dumps({"result": {"agents": []}}), ""
             if args[:2] == ("pane", "current"):
                 return 0, json.dumps({"result": {"pane": {
                     "workspace_id": "w1", "cwd": self.tmp}}}), ""
@@ -113,21 +115,14 @@ class PluginActionsTests(unittest.TestCase):
         self.assertTrue(any(c[:2] == ("agent", "start") and c[2] == "manager" for c in calls))
         self.assertTrue(any(c[:2] == ("agent", "prompt") and c[2] == "manager" for c in calls))
 
-    def test_start_manager_retries_name_taken(self):
+    def test_start_manager_reuses_existing_manager(self):
         calls = []
         def fake_herdr(*args, timeout=60):
             calls.append(args)
-            if args[:2] == ("pane", "current"):
-                return 0, json.dumps({"result": {"pane": {
-                    "workspace_id": "w1", "cwd": self.tmp}}}), ""
-            if args[:2] == ("tab", "create"):
-                return 0, json.dumps({"result": {
-                    "root_pane": {"pane_id": "w1:p9"}}}), ""
-            if args[:2] == ("agent", "start"):
-                if args[2] == "manager":
-                    return 1, "", "agent_name_taken"
-                return 0, "", ""
-            if args[:2] == ("agent", "prompt"):
+            if args[:2] == ("agent", "list"):
+                return 0, json.dumps({"result": {"agents": [
+                    {"name": "manager", "pane_id": "w1:p5"}]}}), ""
+            if args[:2] == ("agent", "focus"):
                 return 0, "", ""
             return 1, "", "unexpected"
         plugin_actions.herdr = fake_herdr
@@ -135,9 +130,10 @@ class PluginActionsTests(unittest.TestCase):
         with redirect_stdout(buf):
             rc = plugin_actions.start_manager()
         self.assertEqual(rc, 0)
-        starts = [c for c in calls if c[:2] == ("agent", "start")]
-        self.assertEqual(len(starts), 2)
-        self.assertTrue(starts[1][2].startswith("manager-"))
+        self.assertIn("已有 Manager", buf.getvalue())
+        self.assertIn(("agent", "focus", "manager"), calls)
+        self.assertFalse(any(c[:2] == ("tab", "create") for c in calls))
+        self.assertFalse(any(c[:2] == ("agent", "start") for c in calls))
 
 
 if __name__ == "__main__":

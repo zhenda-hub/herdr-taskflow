@@ -57,7 +57,28 @@ def herdr(*args, timeout=60):
     return p.returncode, p.stdout.strip(), p.stderr.strip()
 
 
+def _find_existing_manager():
+    rc, out, err = herdr("agent", "list")
+    if rc != 0:
+        return None
+    try:
+        agents = json.loads(out)["result"]["agents"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    for a in agents:
+        name = a.get("name") or ""
+        if name == "manager" or name.startswith("manager-"):
+            return a
+    return None
+
+
 def start_manager():
+    existing = _find_existing_manager()
+    if existing:
+        name = existing.get("name") or "manager"
+        print(f"当前 session 已有 Manager: {name} ({existing.get('pane_id')})")
+        herdr("agent", "focus", name)
+        return 0
     rc, out, err = herdr("pane", "current")
     if rc != 0:
         print(f"获取当前 pane 失败: {err or out}", file=sys.stderr)
@@ -85,8 +106,8 @@ def start_manager():
             time.sleep(0.3)
             continue
         if "agent_name_taken" in msg:
-            name = f"manager-{time.strftime('%H%M%S')}"
-            continue
+            print("当前 session 已有 Manager")
+            return 0
         print(f"启动总管 agent 失败: {msg}", file=sys.stderr)
         return 1
     else:

@@ -24,7 +24,7 @@ Manager（总）  →  workers（分）  →  Manager 汇总（总）
 同一个任务 → Claude Code、Codex、OpenCode、pi、DeepSeek Harness ...
 ```
 
-每个 agent 在自己的 **workspace**（独立工作目录）里完成；Manager 按 worker 实名对比、选出赢家，写一份 report 供用户定夺。适合新项目、架构、调研、代码评审类竞争。worktree 隔离暂为 TODO。
+每个 agent 在自己的隔离环境里完成 —— 独立的 **workspace** 文件夹，或用户指定 Git 项目的独立 **git worktree**。Manager 按 worker 实名对比、选出赢家，写一份 report 供用户定夺。适合新项目、架构、调研、代码评审类竞争。
 
 **2. 不同工作，多个同类 agent 并行（本项目不做）** —— 提高速度，使用 worktree。很多 agent 已经原生做了这个，所以 herdr-taskflow 不重复造。
 
@@ -67,23 +67,22 @@ herdr plugin action invoke zhenda.taskflow.end-task
 
 ## 使用说明
 
-1. 按 `ctrl+b` 松开，再按 `m`：打开 `Manager` tab。
-2. 告诉 Manager 任务是什么、要用哪些 agent、思考级别，例如：
-   > 任务：给一个待办事项 CLI 工具写架构方案。用 w-claude、w-codex、w-pi 三个 agent 竞争。思考级别：low。
-3. Manager 会：
+1. 按 `ctrl+b` 松开，再按 `m`：打开 `Manager` tab（一个 session 只开一个 Manager；要并行多个任务请多开 session）。
+2. 按顺序回答 Manager 的问题：二次项目还是全新项目（二开项目提供 Git 项目路径）、任务是什么、隔离方式（workspace 或 worktree）、要用哪些 agent。
+3. Manager 先罗列计划让你二次确认，然后会：
    - 创建 `~/herdr-tasks/<任务名>-<YYYYMMDDHHMM>/`
    - 写统一 brief 到 `task.md`
-   - 给每个 worker 开一个 tab，工作目录（workspace）为 `outbox/<worker>/`
+   - 给每个 worker 开一个 tab，工作目录统一为 `workers/<worker>/`（worktree 模式下这个文件夹就是 git worktree）
    - 先让所有 worker 列出计划（`plan.md`）给你看
    - 你有修改意见就继续改计划，直到你同意才执行并收 `result.md`
    - 实名对比、选出赢家，写 `report.md`
 4. 看结果：
    - 汇总：`~/herdr-tasks/<task>/report.md`
-   - 各 worker 计划/结果：`outbox/<worker>/plan.md`、`outbox/<worker>/result.md`
+   - 各 worker 计划/结果：`workers/<worker>/.taskflow/plan.md`、`workers/<worker>/.taskflow/result.md`
    - `report.md` 只供参考，**最终由你定夺**。
 5. 按 `ctrl+b` 松开，再按 `e`：结束 task，关闭 worker tab，保留输出。
 
-当前隔离方式是 **workspace only**（每个 worker 自己的文件夹）；worktree 隔离为 TODO。适合先从新项目、架构、调研、代码评审类竞争开始用。Manager 提示词按系统语言自动选择（中文环境用 `manager.md`，其他用 `manager.en.md`）；可用 `TASKFLOW_LANG=zh` 或 `en` 强制指定。
+隔离方式：**workspace**（每个 worker 自己的文件夹）或 **worktree**（用户指定 Git 项目，每个 worker 的 `workers/<worker>/` 就是分支 `taskflow/<task>/<worker>` 的 git worktree）。适合新项目、架构、调研、代码评审类竞争。Manager 提示词按系统语言自动选择（中文环境用 `manager.md`，其他用 `manager.en.md`）；可用 `TASKFLOW_LANG=zh` 或 `en` 强制指定。
 
 ## 截图
 
@@ -121,6 +120,23 @@ herdr plugin action invoke zhenda.taskflow.end-task
 
 ![报告更新](docs/screenshots/08-report-update.png)
 
+## 多开 session
+
+Herdr 支持多个互相独立的命名 session（各自有 server、socket、tabs、agents）。用 `herdr status server` / `herdr session list` 看当前 session。
+
+新开一个终端窗口运行：
+
+```powershell
+herdr --session <新名字>
+```
+
+- `herdr session list` — 查看已有 session
+- `herdr session attach <name>` — 附加到已有 session
+- `herdr session stop <name>` — 停止某个 session
+- `herdr --session <name> server` — 只启动无界面 server
+
+herdr-taskflow **一个 session 只开一个 Manager**；要并行多个任务就新开一个 session，各自的 Manager、worker 和 current-task 互不影响。
+
 ## 配置
 
 插件根目录 `config.json`：
@@ -142,25 +158,28 @@ herdr plugin action invoke zhenda.taskflow.end-task
 ├── .current-task
 └── <任务名>-<YYYYMMDDHHMM>/
     ├── task.md
-    ├── meta.json              # 状态 + worker tab 绑定
+    ├── meta.json              # 状态、隔离方式、repo/base、worker tab/worktree 绑定
     ├── report.md
-    └── outbox/
-        ├── w-claude/
-        │   ├── plan.md
-        │   └── result.md
-        ├── w-codex/
-        │   ├── plan.md
-        │   └── result.md
-        └── ...
+    └── workers/
+        ├── w-claude/          # worker 工作目录（worktree 模式下是 git worktree）
+        │   └── .taskflow/     # 不提交 git 的产物
+        │       ├── plan.md
+        │       ├── result.md
+        │       └── 截图/日志等
+        └── w-codex/
+            └── .taskflow/
+                ├── plan.md
+                └── result.md
 ```
 
-每个 worker 写自己的 `outbox/<worker>/` 目录。task 命令：
+两种模式下 worker 的 cwd 都是 `workers/<worker>/`，不提交 git 的产物统一放在 `workers/<worker>/.taskflow/`（plan.md、result.md、截图、日志等）；worktree 模式下 `.taskflow/` 已自动加入 git exclude，不会弄脏 git 状态。task 命令：
 
 ```bash
-python groupchat.py task new "<任务名>"
+python groupchat.py task new "<任务名>" [--isolation workspace|worktree] [--repo <git路径> --base <commit/分支/tag>]
+python groupchat.py task worktree <task> <worker>   # worktree 模式：创建并打印 worktree 路径
 python groupchat.py task bind <task> <worker> <tab_id> <pane_id> <agent>
 python groupchat.py task list
-python groupchat.py task rm <task目录名>
+python groupchat.py task rm <task目录名>         # 同时清理 task 创建的 worktree 和分支
 ```
 
 ## 群聊（可选）

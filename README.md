@@ -22,7 +22,7 @@ Manager  →  workers  →  Manager report
 same task → Claude Code, Codex, OpenCode, pi, DeepSeek Harness ...
 ```
 
-Each agent works in its own **workspace** (its own working folder); the Manager compares the results by worker name, picks a winner, and writes a report for the user to decide. Good for new projects, architecture, research, and code review. Worktree isolation is a TODO.
+Each agent works in its own isolated environment — either its own **workspace** folder or its own **git worktree** of a Git project you specify. The Manager compares the results by worker name, picks a winner, and writes a report for the user to decide. Good for new projects, architecture, research, and code review.
 
 **2. Parallel for speed (not this project's focus)** — different tasks go to several *same-kind* agents, each in its own worktree. Many coding agents already do this natively, so herdr-taskflow does not try to replace it.
 
@@ -65,23 +65,22 @@ herdr plugin action invoke zhenda.taskflow.end-task
 
 ## Usage
 
-1. Press `ctrl+b` then `m` to open a `Manager` tab.
-2. Tell the Manager the task, which agents to use, and the thinking level, for example:
-   > Task: design an architecture for a todo CLI tool. Let w-claude, w-codex, and w-pi compete. Thinking level: low.
-3. The Manager will:
+1. Press `ctrl+b` then `m` to open a `Manager` tab (one Manager per session; open another session for parallel tasks).
+2. Answer the Manager's questions in order: new or follow-up project (if follow-up, give the Git project path), the task, isolation mode (workspace or worktree), and which agents to use.
+3. The Manager lists its plan for your confirmation first, then:
    - create `~/herdr-tasks/<task-name>-<YYYYMMDDHHMM>/`
    - write a shared brief in `task.md`
-   - create one tab per worker, each with its own workspace `outbox/<worker>/`
+   - create one tab per worker, each with its own working dir `workers/<worker>/` (in worktree mode this folder is the git worktree)
    - have all workers write a plan first (`plan.md`) for you to review
    - if you have feedback, revise plans until you approve; only then execute and collect `result.md`
    - compare the outputs by worker name, pick a winner, and write `report.md`
 4. Check the results:
    - report: `~/herdr-tasks/<task>/report.md`
-   - worker plans/results: `outbox/<worker>/plan.md`, `outbox/<worker>/result.md`
+   - worker plans/results: `workers/<worker>/.taskflow/plan.md`, `workers/<worker>/.taskflow/result.md`
    - `report.md` is for reference only — **you make the final decision**.
 5. Press `ctrl+b` then `e` to end the task: worker tabs are closed, outputs are kept.
 
-Current isolation is **workspace only** (each worker has its own folder). Worktree isolation is a TODO. Good first use cases: new projects, architecture, research, and code review competition. The Manager prompt is auto-selected by system locale (Chinese locale → `manager.md`, otherwise `manager.en.md`); set `TASKFLOW_LANG=zh` or `en` to override.
+Isolation modes: **workspace** (each worker has its own folder) or **worktree** (you specify a Git project; each worker's `workers/<worker>/` folder is a git worktree on branch `taskflow/<task>/<worker>`). Good first use cases: new projects, architecture, research, and code review competition. The Manager prompt is auto-selected by system locale (Chinese locale → `manager.md`, otherwise `manager.en.md`); set `TASKFLOW_LANG=zh` or `en` to override.
 
 ## Screenshots
 
@@ -119,6 +118,23 @@ A real run: one task, four different agents competing (3D seaside amusement park
 
 ![Report update](docs/screenshots/08-report-update.png)
 
+## Multiple sessions
+
+Herdr supports multiple named sessions (each with its own server, socket, tabs, and agents). Check the current one with `herdr status server` / `herdr session list`.
+
+Open a new one in a new terminal window:
+
+```powershell
+herdr --session <name>
+```
+
+- `herdr session list` — list sessions
+- `herdr session attach <name>` — attach to an existing session
+- `herdr session stop <name>` — stop a session
+- `herdr --session <name> server` — headless server only
+
+herdr-taskflow allows **one Manager per session**. For parallel tasks, open another session; each session has its own Manager, workers, and current task.
+
 ## Config
 
 `config.json` in the plugin root:
@@ -140,25 +156,28 @@ A real run: one task, four different agents competing (3D seaside amusement park
 ├── .current-task
 └── <task-name>-<YYYYMMDDHHMM>/
     ├── task.md
-    ├── meta.json              # status + worker tab bindings
+    ├── meta.json              # status, isolation, repo/base, worker tab/worktree bindings
     ├── report.md
-    └── outbox/
-        ├── w-claude/
-        │   ├── plan.md
-        │   └── result.md
-        ├── w-codex/
-        │   ├── plan.md
-        │   └── result.md
-        └── ...
+    └── workers/
+        ├── w-claude/          # worker's working dir (worktree mode: a git worktree)
+        │   └── .taskflow/     # non-git artifacts
+        │       ├── plan.md
+        │       ├── result.md
+        │       └── screenshots/logs ...
+        └── w-codex/
+            └── .taskflow/
+                ├── plan.md
+                └── result.md
 ```
 
-Each worker writes into its own `outbox/<worker>/` folder. Task commands:
+In both modes the worker's cwd is `workers/<worker>/`, and all non-git artifacts (`plan.md`, `result.md`, screenshots, logs) go into `workers/<worker>/.taskflow/`. In worktree mode `.taskflow/` is automatically added to git exclude so git status stays clean. Task commands:
 
 ```bash
-python groupchat.py task new "<task name>"
+python groupchat.py task new "<task name>" [--isolation workspace|worktree] [--repo <git-path> --base <commit/branch/tag>]
+python groupchat.py task worktree <task> <worker>   # worktree mode: create and print the worktree path
 python groupchat.py task bind <task> <worker> <tab_id> <pane_id> <agent>
 python groupchat.py task list
-python groupchat.py task rm <task-dir-name>
+python groupchat.py task rm <task-dir-name>         # also removes task-created worktrees and branches
 ```
 
 ## Group chat (optional)

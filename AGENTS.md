@@ -5,10 +5,10 @@
 `herdr-taskflow` 是 herdr 多 agent 任务编排器。核心流程是「总分总 + 同题竞争」：
 
 1. 总管给一个总 task，招多个**不同** agent 当 worker；
-2. 统一 brief 并发派发，先让每个 worker 只列计划 `outbox/<worker>/plan.md`；用户审阅并提意见直到同意后，才执行并输出 `outbox/<worker>/result.md`；
+2. 统一 brief 并发派发，先让每个 worker 只列计划 `workers/<worker>/.taskflow/plan.md`；用户审阅并提意见直到同意后，才执行并输出 `workers/<worker>/.taskflow/result.md`；
 3. 总管收集结果、实名对比、选赢家，写 `report.md`（仅供用户参考，最终由用户定夺）。
 
-当前只做「同一项工作，多个不同 agent 竞争」，隔离方式只做 **workspace**（worktree 为 TODO）。「不同工作分给多个同类 agent」很多工具原生支持，本项目不做。
+只做「同一项工作，多个不同 agent 竞争」；隔离方式支持 **workspace**（各自目录）和 **worktree**（用户指定 Git 项目，每个 worker 一个独立 worktree + 分支 `taskflow/<task>/<worker>`）。「不同工作分给多个同类 agent」很多工具原生支持，本项目不做。
 
 ## 任务目录约定（Task）
 
@@ -16,11 +16,9 @@
 <output_dir>/<简单任务名>-<YYYYMMDDHHMM>/
   task.md                 # 总管写的总任务
   meta.json               # 状态与 worker tab 绑定
-  outbox/
-    <worker>/             # 每个 worker 的工作目录（plan.md / result.md）
-    w-pi/
-    w-codex/
-    ...
+  workers/
+    <worker>/             # worker 工作目录；worktree 模式下就是 git worktree
+      .taskflow/          # 不提交 git 的产物（plan.md / result.md / 截图 / 日志）
   report.md               # 总管汇总
 ```
 
@@ -28,10 +26,10 @@
 
 - 任务目录名：简单任务名 + `-` + 年月日时分（如 `tasks/saas-review-202612182045/`）。
   - 简单任务名去掉空格和路径非法字符，保留中文。
-- 每个 worker 在 `outbox/` 下有独立文件夹，既是输出目录也是该 worker 的工作目录。
-  - 目录名用 roster 里的 name（如 `w-pi`、`w-codex`）。
-  - 用户可按 worker 文件夹查看各自具体输出。
-- `task new` 只建 task 目录和空的 `outbox/`；`outbox/<worker>/` 在 `task bind` 时按实际用到的 agent 创建，不按 roster 批量建。
+- 两种模式下每个 worker 的工作目录都是 `workers/<worker>/`，不提交 git 的产物统一放在其 `.taskflow/` 子目录。
+- 目录名用 worker 名（如 `w-pi`、`w-codex`）。
+- `task new` 只建 task 目录和空的 `workers/`；`task new --isolation worktree --repo <git> --base <ref>` 会解析并记录 `repo`、`base_ref` 和 `base_commit`。
+- `workers/<worker>/` 在 `task worktree` / `task bind` 时创建；worktree 模式下该目录直接是 git worktree（`.taskflow/` 自动加入 git exclude），清理随 `task rm`。
 
 ## 清理
 
@@ -56,10 +54,12 @@
 
 ## 命令
 
-- `groupchat.py task new "<任务名>"` — 建 task 目录 + `task.md` + 各 worker 的 `outbox/<worker>/`
+- `groupchat.py task new "<任务名>" [--isolation workspace|worktree] [--repo <git> --base <ref>]` — 建 task 目录 + `task.md` + meta
+- `groupchat.py task worktree <task> <worker>` — worktree 模式创建并打印 worker 的 worktree 路径
+- `groupchat.py task bind <task> <worker> <tab_id> <pane_id> <agent>` — 绑定 worker tab（并补建 workers/<worker>/ 或 worktree）
 - `groupchat.py task list` — 列出 task（名字、时间、大小）
-- `groupchat.py task rm <目录名>` — 删整个 task 目录（删前打印文件清单）
-- 查看某 worker 输出：直接看 `tasks/<task>/outbox/<worker>/`
+- `groupchat.py task rm <目录名>` — 删整个 task 目录（worktree 模式同时清理 worktree 和分支）
+- 查看某 worker 产物：`workers/<worker>/.taskflow/`
 
 ## 测试与 CI
 

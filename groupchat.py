@@ -311,23 +311,115 @@ def _task_path(name):
     return path
 
 
+def _run_git(repo, *args):
+    p = subprocess.run(["git", "-C", repo, *args], capture_output=True, text=True,
+                       encoding="utf-8", errors="replace")
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or p.stdout).strip()[-300:])
+    return p.stdout.strip()
+
+
+def _safe_worker(worker):
+    if not re.fullmatch(r"[A-Za-z0-9._-]+", worker) or worker in (".", ".."):
+        raise ValueError(f"worker 名非法: {worker}")
+    return worker
+
+
+def _branch_name(tid, worker):
+    raw = f"taskflow/{tid}/{worker}"
+    raw = re.sub(r"[\s~^:?*\[\\]", "-", raw)
+    raw = re.sub(r"\.{2,}", ".", raw)
+    raw = re.sub(r"/{2,}", "/", raw)
+    return raw.strip("/.") or f"taskflow/{worker}"
+
+
+def _ensure_gitignore_taskflow(wpath):
+    """让 worktree 里的 .taskflow/ 不进入 git status/diff。"""
+    try:
+        exclude = _run_git(wpath, "rev-parse", "--git-path", "info/exclude")
+        if not os.path.isabs(exclude):
+            exclude = os.path.join(wpath, exclude)
+        os.makedirs(os.path.dirname(exclude), exist_ok=True)
+        text = ""
+        if os.path.exists(exclude):
+            with open(exclude, encoding="utf-8", errors="replace") as f:
+                text = f.read()
+        if ".taskflow/" not in text.splitlines():
+            with open(exclude, "a", encoding="utf-8") as f:
+                if text and not text.endswith("\n"):
+                    f.write("\n")
+                f.write(".taskflow/\n")
+    except Exception:
+        pass
+
+
+def _ensure_worktree(tdir, meta, worker):
+    """为 worktree 任务准备 worker 的 worktree，返回 worker meta。"""
+    if meta.get("isolation") != "worktree":
+        return None
+    repo = meta.get("repo")
+    if not repo or not os.path.isdir(repo):
+        raise RuntimeError(f"git 仓库不存在: {repo}")
+    base = meta.get("base_commit") or "HEAD"
+    workers = meta.setdefault("workers", {})
+    info = workers.setdefault(worker, {})
+    wpath = info.get("worktree") or os.path.join(tdir, "workers", worker)
+    branch = info.get("branch") or _branch_name(meta.get("task_id") or os.path.basename(tdir), worker)
+    os.makedirs(os.path.join(tdir, "workers"), exist_ok=True)
+    if not os.path.isdir(wpath):
+        _run_git(repo, "worktree", "add", "-b", branch, wpath, base)
+    _ensure_gitignore_taskflow(wpath)
+    os.makedirs(os.path.join(wpath, ".taskflow"), exist_ok=True)
+    info["worktree"] = wpath
+    info["branch"] = branch
+    info["base_commit"] = base
+    return info
+
+
 def cmd_task(args):
     if args.task_cmd == "new":
+        isolation = getattr(args, "isolation", None) or "workspace"
+        repo = base = base_ref = None
+        if isolation == "worktree":
+            if not getattr(args, "repo", None):
+                print("worktree 模式必须用 --repo 指定 Git 项目路径", file=sys.stderr)
+                sys.exit(1)
+            if not getattr(args, "base", None):
+                print("worktree 模式必须用 --base 指定基准 commit/分支/tag", file=sys.stderr)
+                sys.exit(1)
+            try:
+                repo = os.path.abspath(os.path.expanduser(args.repo))
+                repo = os.path.abspath(_run_git(repo, "rev-parse", "--show-toplevel"))
+                base_ref = args.base.strip()
+                base = _run_git(repo, "rev-parse", f"{base_ref}^{{commit}}")
+            except Exception as e:
+                print(f"无效的 Git 仓库或 base: {e}", file=sys.stderr)
+                sys.exit(1)
         tid = make_task_name(args.name)
         tdir = _task_path(tid)
-        os.makedirs(os.path.join(tdir, "outbox"), exist_ok=True)
+        os.makedirs(os.path.join(tdir, "workers"), exist_ok=True)
         task_file = os.path.join(tdir, "task.md")
         if not os.path.exists(task_file):
             with open(task_file, "w", encoding="utf-8") as f:
                 f.write(f"# {args.name}\n")
         meta_file = os.path.join(tdir, "meta.json")
         if not os.path.exists(meta_file):
+            meta = {"task_id": tid, "title": args.name,
+                    "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+                    "status": "active", "isolation": isolation,
+                    "workers": {}}
+            if isolation == "worktree":
+                meta["repo"] = repo
+                meta["base_ref"] = base_ref
+                meta["base_commit"] = base
             with open(meta_file, "w", encoding="utf-8") as f:
-                json.dump({"title": args.name, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
-                           "status": "active", "workers": {}}, f, ensure_ascii=False, indent=2)
+                json.dump(meta, f, ensure_ascii=False, indent=2)
         with open(current_task_file(), "w", encoding="utf-8") as f:
             f.write(tid)
-        print(f"已创建: {tdir}")
+        if isolation == "worktree":
+            print(f"已创建: {tdir} (worktree, repo={repo}, base={base_ref} -> {base[:12]})")
+        else:
+            print(f"已创建: {tdir}")
     elif args.task_cmd == "bind":
         try:
             tdir = _task_path(args.name)
@@ -338,13 +430,51 @@ def cmd_task(args):
         if not os.path.exists(meta_file):
             print(f"task 不存在或没有 meta.json: {tdir}", file=sys.stderr)
             sys.exit(1)
-        os.makedirs(os.path.join(tdir, "outbox", args.worker), exist_ok=True)
-        meta = json.load(open(meta_file, encoding="utf-8"))
-        meta.setdefault("workers", {})[args.worker] = {
-            "tab_id": args.tab_id, "pane_id": args.pane_id, "agent": args.agent}
+        try:
+            worker = _safe_worker(args.worker)
+            with open(meta_file, encoding="utf-8") as f:
+                meta = json.load(f)
+            try:
+                if meta.get("isolation") == "worktree":
+                    _ensure_worktree(tdir, meta, worker)
+                else:
+                    wdir = os.path.join(tdir, "workers", worker)
+                    os.makedirs(os.path.join(wdir, ".taskflow"), exist_ok=True)
+            except Exception as e:
+                print(f"创建 worker 目录/worktree 失败: {e}", file=sys.stderr)
+                sys.exit(1)
+            info = meta.setdefault("workers", {}).setdefault(worker, {})
+            info.update({"tab_id": args.tab_id, "pane_id": args.pane_id, "agent": args.agent})
+            with open(meta_file, "w", encoding="utf-8") as f:
+                json.dump(meta, f, ensure_ascii=False, indent=2)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            sys.exit(1)
+        print(f"已绑定 {worker} -> {args.tab_id}")
+    elif args.task_cmd == "worktree":
+        try:
+            tdir = _task_path(args.name)
+            worker = _safe_worker(args.worker)
+        except ValueError as e:
+            print(e, file=sys.stderr)
+            sys.exit(1)
+        meta_file = os.path.join(tdir, "meta.json")
+        if not os.path.exists(meta_file):
+            print(f"task 不存在或没有 meta.json: {tdir}", file=sys.stderr)
+            sys.exit(1)
+        with open(meta_file, encoding="utf-8") as f:
+            meta = json.load(f)
+        if meta.get("isolation") != "worktree":
+            print("该 task 不是 worktree 隔离模式", file=sys.stderr)
+            sys.exit(1)
+        try:
+            info = _ensure_worktree(tdir, meta, worker)
+        except Exception as e:
+            print(f"创建 worktree 失败: {e}", file=sys.stderr)
+            sys.exit(1)
         with open(meta_file, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
-        print(f"已绑定 {args.worker} -> {args.tab_id}")
+        print(info["worktree"])
     elif args.task_cmd == "list":
         tdir_base = tasks_dir()
         if not os.path.isdir(tdir_base):
@@ -367,6 +497,34 @@ def cmd_task(args):
         if not os.path.isdir(tdir):
             print(f"不存在: {tdir}", file=sys.stderr)
             sys.exit(1)
+        meta_file = os.path.join(tdir, "meta.json")
+        if os.path.exists(meta_file):
+            try:
+                with open(meta_file, encoding="utf-8") as f:
+                    meta = json.load(f)
+            except Exception:
+                meta = {}
+            if meta.get("isolation") == "worktree" and meta.get("repo"):
+                repo = meta["repo"]
+                for worker, info in (meta.get("workers") or {}).items():
+                    wpath = info.get("worktree")
+                    branch = info.get("branch")
+                    if wpath:
+                        print(f"删除 worktree: {wpath}")
+                        try:
+                            _run_git(repo, "worktree", "remove", "--force", wpath)
+                        except Exception as e:
+                            print(f"  warning: {e}", file=sys.stderr)
+                    if branch:
+                        print(f"删除分支: {branch}")
+                        try:
+                            _run_git(repo, "branch", "-D", branch)
+                        except Exception as e:
+                            print(f"  warning: {e}", file=sys.stderr)
+                try:
+                    _run_git(repo, "worktree", "prune")
+                except Exception:
+                    pass
         for r, _, fs in os.walk(tdir):
             for f in fs:
                 print(os.path.join(r, f))
@@ -420,7 +578,13 @@ def main():
     task_sub = p_task.add_subparsers(dest="task_cmd", required=True)
     p_tnew = task_sub.add_parser("new", help="创建 task 目录")
     p_tnew.add_argument("name")
+    p_tnew.add_argument("--isolation", choices=["workspace", "worktree"], default="workspace")
+    p_tnew.add_argument("--repo", help="Git 项目路径（worktree 模式必填）")
+    p_tnew.add_argument("--base", help="基准 commit / 分支 / tag（worktree 模式必填）")
     task_sub.add_parser("list", help="列出 task")
+    p_twork = task_sub.add_parser("worktree", help="为 worktree 任务的 worker 创建 worktree")
+    p_twork.add_argument("name")
+    p_twork.add_argument("worker")
     p_trm = task_sub.add_parser("rm", help="删除整个 task 目录")
     p_trm.add_argument("name")
     p_tbind = task_sub.add_parser("bind", help="记录 worker 对应的 tab")

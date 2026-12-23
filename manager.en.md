@@ -63,7 +63,7 @@ Always call `groupchat.py` by **absolute path**: `python "<plugin dir>\groupchat
      python "<plugin dir>\groupchat.py" task bind <task dir name> <worker> <tab_id> <pane_id> <agent>
      ```
    - **All artifacts go into `<worker working dir>/.taskflow/`**: `plan.md`, `result.md`, screenshots, logs — anything that should not be committed to git. In worktree mode `.taskflow/` is automatically added to git exclude so it does not pollute git status. Workspace mode uses `workers/<worker>/.taskflow/` too.
-4. Worker names: lowercase `[a-z][a-z0-9_-]{0,31}`, e.g. w-claude, w-codex, w-opencode, w-pi, w-dsh.
+4. Worker names: lowercase `[a-z][a-z0-9_-]{0,31}`; check `herdr tab list` first to avoid existing tab names; the `workers/<worker>/` directory name must match the tab name (do not hardcode `w-<agent>`).
 5. Do not create a new session per worker.
 
 ## Phase 1: write plans in parallel (do not execute)

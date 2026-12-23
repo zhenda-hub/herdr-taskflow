@@ -63,7 +63,7 @@
      python "<插件目录>\groupchat.py" task bind <task目录名> <worker名> <tab_id> <pane_id> <agent>
      ```
    - **产物统一放 `<worker 工作目录>/.taskflow/`**：plan.md、result.md、截图、日志等**不提交到 git 的东西都放这里**；worktree 模式的 `.taskflow/` 已自动加入 git exclude，不会污染 git 状态。workspace 模式也一样放在 `workers/<worker名>/.taskflow/`。
-4. 名字用小写 `[a-z][a-z0-9_-]{0,31}`，如 w-claude、w-codex、w-opencode、w-pi、w-dsh。
+4. 名字用小写 `[a-z][a-z0-9_-]{0,31}`；先查 `herdr tab list` 避开已有 tab 名，worker 目录名必须与 tab 名称一致（不要写死 `w-<agent>`）。
 5. 不要给每个 worker 开新 session。
 
 ## 阶段一：并发列计划（不执行）
